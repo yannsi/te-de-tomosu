@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手でともす — 手の形で Pico W を動かす</title>
+<style>
+  :root { --on: #ffd54f; --line: #4fc3f7; }
+  body { margin: 0; background: #111; color: #eee; text-align: center;
+         font-family: "BIZ UDPGothic", "BIZ UDPゴシック", "Hiragino Sans", "Yu Gothic", sans-serif; }
+  h1 { font-size: 1.25rem; margin: 16px 0 4px; }
+  p { margin: 4px 12px 10px; color: #aaa; font-size: .95rem; line-height: 1.6; }
+  .stage { position: relative; display: inline-block; width: min(100%, 640px); }
+  canvas { width: 100%; border-radius: 12px; background: #000; display: block; }
+  .bulb { position: absolute; top: 10px; right: 10px; width: 56px; height: 56px; border-radius: 50%;
+          background: #333; border: 3px solid #555; transition: background .15s, box-shadow .15s; }
+  .bulb.on { background: var(--on); border-color: #fff3c4; box-shadow: 0 0 28px 8px rgba(255,213,79,.7); }
+  .angle { position: absolute; left: 10px; top: 10px; padding: 4px 10px; border-radius: 8px;
+           background: rgba(0,0,0,.6); font-size: 1rem; }
+  .row { margin: 10px 0; }
+  button { font: inherit; font-size: 1.1rem; padding: 12px 24px; border: 0; border-radius: 999px;
+           background: var(--line); color: #000; margin: 6px; }
+  button.sub { background: #333; color: #eee; }
+  button:disabled { opacity: .45; }
+  #conn { font-size: .95rem; }
+  #conn.ok { color: #9ccc65; }
+  #log { font-family: ui-monospace, monospace; font-size: .8rem; color: #888; min-height: 1.2em; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<h1>手でともす</h1>
+<p>パーでPico WのLEDがつき、グーで消えます。<br>
+   つまんだまま左右に動かすと、サーボ（GP15）が回ります。</p>
+
+<div class="stage">
+  <canvas id="view" width="640" height="480"></canvas>
+  <div class="bulb" id="bulb" title="Pico W のLED"></div>
+  <div class="angle" id="angle" hidden></div>
+</div>
+
+<div class="row">
+  <button id="connectBtn">① Pico W につなぐ</button>
+  <button id="startBtn">② カメラをはじめる</button>
+</div>
+<div id="conn">まだつないでいません（つながずに、画面の電球だけで試すこともできます）</div>
+<p id="msg">映像は端末の中だけで処理し、どこにも送りません。</p>
+<div id="log"></div>
+<video id="video" playsinline muted></video>
+
+<script type="module">
+import { startHands, drawVideo, drawHand, isFist, Pinch, Follow, pinchPoint, dist }
+  from "https://cdn.jsdelivr.net/gh/yannsi/te-yomi@main/te-yomi.js";
+
+const $ = id => document.getElementById(id);
+const view = $("view"), ctx = view.getContext("2d");
+const bulb = $("bulb"), angleBox = $("angle");
+
+// ===== Pico W とのつながり（Web Serial） =====
+let port = null, writer = null;
+
+if (!("serial" in navigator)) {
+  $("connectBtn").disabled = true;
+  $("conn").textContent = "このブラウザは Pico W につなげません。パソコンかAndroidの Chrome で開いてください（画面の電球だけで試せます）";
+}
+
+$("connectBtn").onclick = async () => {
+  try {
+    // Pico（MicroPython）の USB の番号で絞り込む
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x2e8a }] });
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    readLoop();
+    $("conn").textContent = "Pico W につながりました";
+    $("conn").className = "ok";
+    $("connectBtn").disabled = true;
+    send("?");
+    send(lightOn ? "L1" : "L0");
+  } catch (e) {
+    $("conn").textContent = "つなげませんでした：" + e.message;
+  }
+};
+
+navigator.serial?.addEventListener("disconnect", () => {
+  writer = null; port = null;
+  $("conn").textContent = "Pico W との線が外れました。もう一度 ① を押してください";
+  $("conn").className = "";
+  $("connectBtn").disabled = false;
+});
+
+const enc = new TextEncoder();
+async function send(cmd) {
+  if (!writer) return;
+  try { await writer.write(enc.encode(cmd + "\n")); } catch (e) { console.warn(e); }
+}
+
+// Pico W からの返事を下に表示する
+async function readLoop() {
+  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      const last = lines.filter(Boolean).pop();
+      if (last) $("log").textContent = "Pico W：" + last;
+    }
+  } catch (e) { console.warn(e); }
+}
+
+// ===== 手の形 =====
+
+// パー：人さし指〜小指の先が、第2関節よりしっかり手首から離れている
+function isOpen(p) {
+  return [[8,6],[12,10],[16,14],[20,18]].every(([tip, pip]) => dist(p[tip], p[0]) > dist(p[pip], p[0]) * 1.15);
+}
+
+let lightOn = false;
+function setLight(on) {
+  if (on === lightOn) return;          // 変わったときだけ送る
+  lightOn = on;
+  bulb.classList.toggle("on", on);
+  send(on ? "L1" : "L0");
+}
+
+const pinch = new Pinch(), knob = new Follow(0.3);
+let angle = 90, sentAngle = -1, lastSend = 0;
+
+function updateServo(p, now) {
+  if (!pinch.update(p)) { knob.reset(); angleBox.hidden = true; return null; }
+  const c = knob.update(pinchPoint(p));
+  // 画面の左端=0度、右端=180度（真ん中の8割を使う）
+  const t = Math.max(0, Math.min(1, (c.x / view.width - 0.1) / 0.8));
+  angle = Math.round(t * 180);
+  angleBox.hidden = false;
+  angleBox.textContent = `サーボ ${angle}°`;
+  if (Math.abs(angle - sentAngle) >= 2 && now - lastSend > 60) {   // 送りすぎないように
+    send("A" + angle); sentAngle = angle; lastSend = now;
+  }
+  return c;
+}
+
+// ===== はじめる =====
+$("startBtn").onclick = async () => {
+  $("startBtn").disabled = true;
+  try {
+    const te = await startHands({ video: $("video"), hands: 1, onStatus: t => $("msg").textContent = t, onFrame: draw });
+    view.width = te.width; view.height = te.height;
+    $("startBtn").hidden = true;
+    $("msg").textContent = "手をパーにしてみてください";
+  } catch (e) { $("msg").textContent = e.message; $("startBtn").disabled = false; }
+};
+
+function draw(hands, info) {
+  drawVideo(ctx, $("video"));
+  const p = hands[0] && hands[0].p;
+  if (!p) return;
+  if (isFist(p)) setLight(false);
+  else if (isOpen(p)) setLight(true);
+  const c = updateServo(p, info.now);
+  drawHand(ctx, p, { color: lightOn ? "rgba(255,213,79,.95)" : "rgba(79,195,247,.9)" });
+  if (c) {                                   // つまんでいる点に丸
+    ctx.beginPath(); ctx.arc(c.x, c.y, 14, 0, Math.PI * 2);
+    ctx.lineWidth = 4; ctx.strokeStyle = "#ff6b6b"; ctx.stroke();
+  }
+}
+</script>
+</body>
+</html>
