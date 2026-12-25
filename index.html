@@ -50,7 +50,7 @@
 
 <script type="module">
 import { startHands, drawVideo, drawHand, isFist, Pinch, Follow, pinchPoint, dist }
-  from "https://cdn.jsdelivr.net/gh/yannsi/te-yomi@main/te-yomi.js";
+  from "https://yannsi.github.io/te-yomi/te-yomi.js";
 
 const $ = id => document.getElementById(id);
 const view = $("view"), ctx = view.getContext("2d");
@@ -130,7 +130,9 @@ const pinch = new Pinch(), knob = new Follow(0.3);
 let angle = 90, sentAngle = -1, lastSend = 0;
 
 function updateServo(p, now) {
-  if (!pinch.update(p)) { knob.reset(); angleBox.hidden = true; return null; }
+  // グーは親指と人さし指が近づくので「つまむ」とまちがえやすい。グーのときはサーボを動かさない
+  const pinching = isFist(p) ? (pinch.reset(), false) : pinch.update(p);
+  if (!pinching) { knob.reset(); angleBox.hidden = true; return null; }
   const c = knob.update(pinchPoint(p));
   // 画面の左端=0度、右端=180度（真ん中の8割を使う）
   const t = Math.max(0, Math.min(1, (c.x / view.width - 0.1) / 0.8));
